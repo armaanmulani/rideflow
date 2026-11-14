@@ -89,4 +89,17 @@ public class LocationService {
         log.info("Found {} drivers nearby", nearByDrivers.size());
         return nearByDrivers;
     }
+
+    /*
+     * remove driver when they go offline
+     * maps to redis ZREM command
+     */
+
+    public void removeDriver(String driverId) {
+
+        log.info("Removing driver: {}", driverId);
+        redisTemplate.opsForGeo().remove(DRIVERS_GEO_KEY, driverId);
+
+    }
+
 }
