@@ -31,9 +31,9 @@ public class LocationController {
     public ResponseEntity<List<NearByDriverResponse>> getNearByDrivers(
             @RequestParam double latitude,
             @RequestParam double longitude,
-            @RequestParam (defaultValue = "5.0") double radius) {
+            @RequestParam (defaultValue = "5.0") double radiusInKm) {
 
-        return ResponseEntity.ok(locationService.findNearByDrivers(latitude, longitude, radius));
+        return ResponseEntity.ok(locationService.findNearByDrivers(latitude, longitude, radiusInKm));
     }
 
     // called when driver goes offline
