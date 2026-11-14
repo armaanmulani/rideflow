@@ -40,4 +40,22 @@ public class RideController {
         return ResponseEntity.ok(rideService.getRidesByRiderId(riderId));
     }
 
+    // driver starts the ride
+    @PutMapping("/{rideId}/start")
+    public ResponseEntity<RideResponse> startRide(@PathVariable String rideId) {
+        return ResponseEntity.ok(rideService.startRide(rideId));
+    }
+
+    // driver completes the ride
+    @PutMapping("/{rideId}/complete")
+    public ResponseEntity<RideResponse> completeRide(@PathVariable String rideId) {
+        return ResponseEntity.ok(rideService.completeRide(rideId));
+    }
+
+    // driver cancels the ride
+    @PutMapping("/{rideId}/cancel")
+    public ResponseEntity<RideResponse> cancelRide(@PathVariable String rideId) {
+        return ResponseEntity.ok(rideService.cancelRide(rideId));
+    }
+
 }
