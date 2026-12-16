@@ -1,5 +1,7 @@
 package com.rideshare.rideservice.controller;
 
+import com.rideshare.rideservice.exception.InvalidRideStateException;
+import com.rideshare.rideservice.exception.RideNotFoundException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -22,6 +24,19 @@ public class GlobalExceptionHandler {
                 .forEach(error -> errors.put(error.getField(), error.getDefaultMessage()));
 
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errors);
+    }
+
+    @ExceptionHandler(RideNotFoundException.class)
+    public ResponseEntity<Map<String, String>> handleRideNotFound(RideNotFoundException ex) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(Map.of("error", ex.getMessage()));
+    }
+
+    @ExceptionHandler(InvalidRideStateException.class)
+    public ResponseEntity<Map<String, String>> handleInvalidRideState(
+            InvalidRideStateException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(Map.of("error", ex.getMessage()));
     }
 
     @ExceptionHandler({RuntimeException.class})

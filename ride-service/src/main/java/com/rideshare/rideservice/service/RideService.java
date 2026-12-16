@@ -4,6 +4,8 @@ import com.rideshare.rideservice.dto.RideRequest;
 import com.rideshare.rideservice.dto.RideResponse;
 import com.rideshare.rideservice.event.RideMatchedEvent;
 import com.rideshare.rideservice.event.RideRequestedEvent;
+import com.rideshare.rideservice.exception.InvalidRideStateException;
+import com.rideshare.rideservice.exception.RideNotFoundException;
 import com.rideshare.rideservice.model.Ride;
 import com.rideshare.rideservice.model.RideStatus;
 import com.rideshare.rideservice.repository.RideRepository;
@@ -81,8 +83,14 @@ public class RideService {
     }
 
     public void updateRideWithDriver(String rideId, String driverId) {
-        Ride ride = rideRepository.findById(rideId)
-                .orElseThrow(() -> new RuntimeException("Ride not found"));
+        Ride ride = findRide(rideId);
+        if (ride.getStatus() != RideStatus.MATCHING) {
+            throw new InvalidRideStateException(
+                    "Ride cannot be matched. Current status: " + ride.getStatus());
+        }
+        if (driverId == null || driverId.isBlank()) {
+            throw new InvalidRideStateException("Driver Id is required to match a ride");
+        }
 
         ride.setDriverId(driverId);
         ride.setStatus(RideStatus.ACCEPTED);
@@ -90,10 +98,10 @@ public class RideService {
     }
 
     public RideResponse startRide(String rideId) {
-        Ride ride = rideRepository.findById(rideId)
-                .orElseThrow(() -> new RuntimeException("Ride not found"));
+        Ride ride = findRide(rideId);
         if (ride.getStatus() != RideStatus.ACCEPTED) {
-            throw new RuntimeException("Ride cannot be started. Current status: " + ride.getStatus());
+            throw new InvalidRideStateException(
+                    "Ride cannot be started. Current status: " + ride.getStatus());
         }
         ride.setStatus(RideStatus.RIDE_STARTED);
         ride.setStartedAt(LocalDateTime.now());
@@ -102,10 +110,10 @@ public class RideService {
     }
 
     public RideResponse completeRide(String rideId) {
-        Ride ride = rideRepository.findById(rideId)
-                .orElseThrow(() -> new RuntimeException("Ride not found"));
+        Ride ride = findRide(rideId);
         if (ride.getStatus() != RideStatus.RIDE_STARTED) {
-            throw new RuntimeException("Ride cannot be completed. Current status: " + ride.getStatus());
+            throw new InvalidRideStateException(
+                    "Ride cannot be completed. Current status: " + ride.getStatus());
         }
         ride.setStatus(RideStatus.COMPLETED);
         ride.setCompletedAt(LocalDateTime.now());
@@ -115,17 +123,27 @@ public class RideService {
     }
 
     public RideResponse cancelRide(String rideId) {
-        Ride ride = rideRepository.findById(rideId)
-                .orElseThrow(() -> new RuntimeException("Ride not found"));
+        Ride ride = findRide(rideId);
+        if (ride.getStatus() != RideStatus.REQUESTED
+                && ride.getStatus() != RideStatus.MATCHING
+                && ride.getStatus() != RideStatus.ACCEPTED
+                && ride.getStatus() != RideStatus.DRIVER_ARRIVING) {
+            throw new InvalidRideStateException(
+                    "Ride cannot be cancelled. Current status: " + ride.getStatus());
+        }
         ride.setStatus(RideStatus.CANCELLED);
         rideRepository.save(ride);
         return mapToResponse(ride);
     }
 
     public RideResponse getRideById(String rideId) {
-        Ride ride = rideRepository.findById(rideId)
-                .orElseThrow(() -> new RuntimeException("Ride not found"));
+        Ride ride = findRide(rideId);
         return mapToResponse(ride);
+    }
+
+    private Ride findRide(String rideId) {
+        return rideRepository.findById(rideId)
+                .orElseThrow(() -> new RideNotFoundException(rideId));
     }
 
     public List<RideResponse> getRidesByRiderId(String riderId) {
