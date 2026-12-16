@@ -8,6 +8,22 @@ A Spring Boot ride-sharing backend split into three services:
 | `ride-service` | 8083 | Persists ride requests and manages ride lifecycle |
 | `matching-service` | 8084 | Matches ride requests with nearby drivers using Kafka |
 
+## Technology stack
+
+| Area | Technologies |
+|---|---|
+| Language / runtime | Java 21 (tested with OpenJDK 21.0.6) |
+| Application framework | Spring Boot 4.1.2; Spring Cloud 2025.1.5 for matching-service |
+| HTTP APIs | Spring MVC, Bean Validation, Spring Cloud OpenFeign for matching-to-location and matching-to-ride calls |
+| Messaging | Apache Kafka with ZooKeeper; Spring for Apache Kafka and Jackson JSON serialization |
+| Geospatial lookup | Redis 7 (`GEOADD` / radius search) through Spring Data Redis |
+| Persistence | MySQL 8.0 through Spring Data JPA / Hibernate |
+| Metrics | Spring Boot Actuator and Micrometer |
+| Infrastructure | Docker Compose; Redis `7-alpine`, MySQL `8.0`, Confluent Kafka and ZooKeeper `7.4.0` |
+| Testing / load generation | JUnit 5, Mockito, Maven Wrapper, Python standard-library integration smoke test, k6 2.4.0 |
+
+This repository implements the backend services and local infrastructure; it does not include rider/driver mobile clients.
+
 ## Requirements
 
 - Java 21
@@ -76,6 +92,29 @@ python3 tests/integration/e2e_smoke.py
 ```
 
 The test seeds a unique driver, verifies geospatial lookup, requests a ride, waits for Kafka matching, and starts/completes the ride. It prints the measured request-to-accept duration in milliseconds.
+
+### Automated test coverage
+
+The following focused Java tests and packaging checks passed for the metrics/concurrency changes:
+
+```bash
+(cd ride-service && ./mvnw -q -Dtest=RideServiceLifecycleTests,RideRequestValidationTests test)
+(cd matching-service && ./mvnw -q -Dtest=MatchingServiceTests test)
+(cd location-service && ./mvnw -q -Dtest=DriverLocationRequestValidationTests test)
+```
+
+| Test/check | Result |
+|---|---|
+| Ride lifecycle and request validation tests | Passed |
+| Matching candidate selection/fallback tests | Passed |
+| Location request validation tests | Passed |
+| Package each Spring Boot service (`./mvnw -q -DskipTests package`) | Passed |
+| Python integration smoke: location lookup → Kafka matching → ride completion | Passed |
+| Simultaneous MySQL assignment race | One `204`, one `409`, one assignment row |
+| 25/50/100-VU E2E and 50/100-VU geo k6 runs | All checks passed; 0 HTTP errors |
+| Matching restart during tagged load | All 2,366 tagged rides completed; none left matching |
+
+The Java tests cover ride lifecycle transitions, driver reservation conflicts and release, match-timer recording, candidate fallback, and request validation. The Python smoke test is a live integration test and requires Redis, MySQL, Kafka, and all three services to be running.
 
 ## Performance and runtime metrics
 
@@ -152,21 +191,37 @@ The timer sample is the server-side duration from ride creation to driver assign
 
 ### Higher-concurrency stress results
 
-Measured 2026-12-17 on the same local machine and running services, with 30-second k6 runs. Each E2E iteration requests, polls, starts, and completes a ride; five seeded drivers are reused after each ride completes. RPS below is successful completed rides per second for E2E, and combined HTTP requests per second for geo.
+Measured on 2026-12-17 using k6 2.4.0, 30-second runs, and the same local environment listed above. Each E2E iteration requests a ride, polls until matching, then starts and completes it. Five seeded drivers are reused after completion. E2E throughput is completed iterations per second; geo throughput is total HTTP requests per second (one location update and one nearby search per iteration).
 
-| Workload | VUs / drivers | Throughput | p50 / p95 / p99 | HTTP errors / checks |
-|---|---:|---:|---:|---:|
-| E2E matching | 25 / 5 | 84.64 rides/s | 218 / 427 / 437 ms | 0% / all checks passed |
-| E2E matching | 50 / 5 | 87.77 rides/s | 620 / 826 / 837 ms | 0% / all checks passed |
-| E2E matching | 100 / 5 | 80.46 rides/s | 1,230 / 1,860 / 2,070 ms | 0% / all checks passed |
-| Location update + geo search | 50 / — | 3,412.97 HTTP req/s | geo search: 9.49 / 36.68 / 45.26 ms | 0% / all checks passed |
-| Location update + geo search | 100 / — | 3,317.04 HTTP req/s | geo search: 30.72 / 66.46 / 85.83 ms | 0% / all checks passed |
+| Workload | VUs / drivers | Iterations / throughput | Measured p50 / p95 / p99 | HTTP p50 / p95 / p99 | Errors / checks |
+|---|---:|---:|---:|---:|---:|
+| E2E matching | 25 / 5 | 2,564 / 84.638695 rides/s | 218 / 427 / 437 ms | 6.63 / 12.70 / 18.17 ms | 0 / 13,548 HTTP requests; all checks passed |
+| E2E matching | 50 / 5 | 2,690 / 87.765714 rides/s | 620 / 826 / 837.11 ms | 5.38 / 12.16 / 21.06 ms | 0 / 17,763 HTTP requests; all checks passed |
+| E2E matching | 100 / 5 | 2,505 / 80.458806 rides/s | 1,230 / 1,860 / 2,070 ms | 4.79 / 12.81 / 24.93 ms | 0 / 24,401 HTTP requests; all checks passed |
+| Location update + geo search | 50 / — | 51,215 / 3,412.970590 HTTP req/s | Geo: 9.49 / 36.68 / 45.26 ms | 9.73 / 36.85 / 45.75 ms | 0 / 102,430 HTTP requests; all checks passed |
+| Location update + geo search | 100 / — | 49,818 / 3,317.044342 HTTP req/s | Geo: 30.72 / 66.46 / 85.83 ms | 31.80 / 67.62 / 86.43 ms | 0 / 99,636 HTTP requests; all checks passed |
 
-For these tested profiles, 25 VUs was the highest E2E load below the 500 ms p99 target; 50 VUs exceeded it. For geo, 50 VUs was below the 50 ms p99 target; 100 VUs exceeded it, while throughput did not increase. These are points on a local test machine, not a fully searched saturation boundary. E2E k6 checks observed every test ride accepted and completed during these runs; a matching-service restart was not injected, so this does not establish zero Kafka loss across a restart.
+Latency values are p50 / p95 / p99 in milliseconds. “Measured” is the k6 custom E2E ride-match trend or geo-search trend; “HTTP” is the aggregate HTTP request-duration trend. Under the tested profiles, E2E p99 was below 500 ms at 25 VUs and above it at 50 VUs. Geo-search p99 was below 50 ms at 50 VUs and above it at 100 VUs; aggregate throughput also declined slightly at 100 VUs. These are discrete local test points, not a fully searched saturation boundary or production-capacity claim.
 
-The 50-VU E2E resource snapshot was Kafka 27.71% CPU / 647.6 MiB, MySQL 82.99% / 305.4 MiB, Redis 1.56% / 6.2 MiB, and ZooKeeper 0.12% / 100.4 MiB. At 100 VUs, the snapshot was Kafka 11.47% / 662 MiB, MySQL 118.43% / 307.4 MiB, Redis 1.77% / 5.9 MiB, and ZooKeeper 0.11% / 100.7 MiB. Ride-service heap sampled at 79 MiB (50 VUs) and 106 MiB (100 VUs). CPU is a point-in-time sample; MySQL can exceed 100% by using multiple cores.
+Point-in-time resource samples during E2E load:
 
-The reservation-table duplicate query returned `0`. The broader active-ride query found one pre-existing duplicate group: three still-`ACCEPTED` rides assigned to `driver:1`, created before these stress runs and missing two corresponding reservation rows. All recent k6 rides were `COMPLETED`. The old ride records were left unchanged; clean or complete that test data before using the whole database's active-ride count as a clean concurrency result.
+| Load | Kafka CPU / memory | MySQL CPU / memory | Redis CPU / memory | ZooKeeper CPU / memory | Ride JVM heap |
+|---|---:|---:|---:|---:|---:|
+| 50 VUs | 27.71% / 647.6 MiB | 82.99% / 305.4 MiB | 1.56% / 6.2 MiB | 0.12% / 100.4 MiB | 79 MiB |
+| 100 VUs | 11.47% / 662 MiB | 118.43% / 307.4 MiB | 1.77% / 5.9 MiB | 0.11% / 100.7 MiB | 106 MiB |
+
+CPU and memory are instantaneous `docker stats` samples during active load, not averages. Container CPU can exceed 100% when using multiple cores.
+
+### Contention and uniqueness results
+
+A direct simultaneous reservation race against MySQL-backed ride-service attempted to reserve one driver for two rides. It returned one HTTP `204` and one HTTP `409`, with exactly one reservation row. The subsequent reservation duplicate count was `0`.
+
+The 50-VU / 5-driver and 100-VU / 5-driver k6 runs each reported zero HTTP errors and passed their ride request, accepted, start, and complete checks; the recent k6 rides were persisted as `COMPLETED`. The SQL check also found **one pre-existing duplicate active-ride driver group** in the database: three older `ACCEPTED` rides assigned to `driver:1`; two had no corresponding active reservation rows. Thus, reservation uniqueness is enforced and the new test traffic completed, but the entire existing rides table did not have a clean zero-duplicate active-ride count. Those old records were left unchanged. Check both reservation and ride counts with:
+
+```bash
+docker exec -i mysql-rideshare mysql -uroot -proot ride_db \
+  < performance/verify-active-assignments.sql
+```
 
 ### Matching-service restart under load
 
