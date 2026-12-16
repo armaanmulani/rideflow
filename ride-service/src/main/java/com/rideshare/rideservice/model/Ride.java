@@ -17,7 +17,6 @@ import java.time.LocalDateTime;
 public class Ride {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
     private String id;
 
     // rider who requested the ride
@@ -25,7 +24,7 @@ public class Ride {
     private String riderId;
 
     // driver who accepted the ride (null until matched)
-    @Column(nullable = false)
+    @Column(nullable = true)
     private String driverId;
 
     // pickup details

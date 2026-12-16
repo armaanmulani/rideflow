@@ -2,7 +2,7 @@ spring:
   application:
     name: ride-service
   datasource:
-    url: jdbc:mysql://localhost:3306/uberapp
+    url: jdbc:mysql://localhost:3306/ride_db
     username: root
     password: Armaan@2006
     driver-class-name: com.mysql.cj.jdbc.Driver
@@ -19,6 +19,13 @@ spring:
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+    consumer:
+      group-id: ride-service-group
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: "com.rideshare.*"
+        spring.json.value.default.type: com.rideshare.rideservice.event.RideMatchedEvent
 
 server:
   port: 8083

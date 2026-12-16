@@ -2,6 +2,7 @@ package com.rideshare.rideservice.service;
 
 import com.rideshare.rideservice.dto.RideRequest;
 import com.rideshare.rideservice.dto.RideResponse;
+import com.rideshare.rideservice.event.RideMatchedEvent;
 import com.rideshare.rideservice.event.RideRequestedEvent;
 import com.rideshare.rideservice.model.Ride;
 import com.rideshare.rideservice.model.RideStatus;
@@ -9,10 +10,12 @@ import com.rideshare.rideservice.repository.RideRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 @Service
@@ -34,6 +37,7 @@ public class RideService {
 
         // Step 1: save ride to database
         Ride ride = new Ride();
+        ride.setId(UUID.randomUUID().toString());
         ride.setRiderId(rideRequest.getRiderId());
         ride.setPickupLatitude(rideRequest.getPickupLatitude());
         ride.setPickupLongitude(rideRequest.getPickupLongitude());
@@ -68,6 +72,12 @@ public class RideService {
         rideRepository.save(savedRide);
 
         return mapToResponse(savedRide);
+    }
+
+    @KafkaListener(topics = "ride.matched", groupId = "ride-service-group")
+    public void handleRideMatched(RideMatchedEvent event) {
+        log.info("RideMatchedEvent received for ride: {}", event.getRideId());
+        updateRideWithDriver(event.getRideId(), event.getDriverId());
     }
 
     public void updateRideWithDriver(String rideId, String driverId) {
