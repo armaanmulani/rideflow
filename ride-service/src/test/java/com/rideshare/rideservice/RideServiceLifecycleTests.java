@@ -1,16 +1,22 @@
 package com.rideshare.rideservice;
 
 import com.rideshare.rideservice.event.RideRequestedEvent;
+import com.rideshare.rideservice.exception.DriverAlreadyAssignedException;
 import com.rideshare.rideservice.exception.InvalidRideStateException;
 import com.rideshare.rideservice.exception.RideNotFoundException;
+import com.rideshare.rideservice.model.ActiveDriverAssignment;
 import com.rideshare.rideservice.model.Ride;
 import com.rideshare.rideservice.model.RideStatus;
+import com.rideshare.rideservice.repository.ActiveDriverAssignmentRepository;
 import com.rideshare.rideservice.repository.RideRepository;
 import com.rideshare.rideservice.service.RideService;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.kafka.core.KafkaTemplate;
 
+import java.time.LocalDateTime;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -21,19 +27,25 @@ import static org.mockito.Mockito.*;
 class RideServiceLifecycleTests {
 
     private RideRepository rideRepository;
+    private ActiveDriverAssignmentRepository assignmentRepository;
+    private SimpleMeterRegistry meterRegistry;
     private RideService rideService;
 
     @SuppressWarnings("unchecked")
     @BeforeEach
     void setUp() {
         rideRepository = mock(RideRepository.class);
+        assignmentRepository = mock(ActiveDriverAssignmentRepository.class);
         KafkaTemplate<String, RideRequestedEvent> kafkaTemplate = mock(KafkaTemplate.class);
-        rideService = new RideService(rideRepository, kafkaTemplate);
+        meterRegistry = new SimpleMeterRegistry();
+        rideService = new RideService(
+                rideRepository, assignmentRepository, kafkaTemplate, meterRegistry);
     }
 
     @Test
     void assignsDriverOnlyToRideBeingMatched() {
         Ride ride = rideWithStatus(RideStatus.MATCHING);
+        ride.setCreatedAt(LocalDateTime.now().minusNanos(150_000_000));
         when(rideRepository.findById("ride-1")).thenReturn(Optional.of(ride));
 
         rideService.updateRideWithDriver("ride-1", "driver:1");
@@ -41,6 +53,10 @@ class RideServiceLifecycleTests {
         assertEquals("driver:1", ride.getDriverId());
         assertEquals(RideStatus.ACCEPTED, ride.getStatus());
         verify(rideRepository).save(ride);
+        verify(assignmentRepository).saveAndFlush(
+                new ActiveDriverAssignment("driver:1", "ride-1"));
+        assertEquals(1, meterRegistry.timer("rides.match.duration", "outcome", "accepted")
+                .count());
     }
 
     @Test
@@ -55,6 +71,19 @@ class RideServiceLifecycleTests {
     }
 
     @Test
+    void databaseUniquenessConflictRejectsConcurrentDriverAssignment() {
+        Ride ride = rideWithStatus(RideStatus.MATCHING);
+        when(rideRepository.findById("ride-1")).thenReturn(Optional.of(ride));
+        when(assignmentRepository.saveAndFlush(any(ActiveDriverAssignment.class)))
+                .thenThrow(new DataIntegrityViolationException("duplicate driver assignment"));
+
+        assertThrows(DriverAlreadyAssignedException.class,
+                () -> rideService.reserveDriverForRide("ride-1", "driver:1"));
+
+        verify(rideRepository, never()).save(ride);
+    }
+
+    @Test
     void completesRideOnlyAfterItHasStarted() {
         Ride ride = rideWithStatus(RideStatus.RIDE_STARTED);
         ride.setEstimatedFare(125.5);
@@ -66,6 +95,7 @@ class RideServiceLifecycleTests {
         assertEquals(125.5, ride.getActualFare());
         assertNotNull(ride.getCompletedAt());
         verify(rideRepository).save(ride);
+        verify(assignmentRepository).deleteByRideId("ride-1");
     }
 
     @Test

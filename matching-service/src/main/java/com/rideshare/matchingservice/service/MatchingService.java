@@ -1,10 +1,12 @@
 package com.rideshare.matchingservice.service;
 
 import com.rideshare.matchingservice.client.LocationClient;
+import com.rideshare.matchingservice.client.RideAssignmentClient;
 import com.rideshare.matchingservice.dto.NearByDriverResponse;
 import com.rideshare.matchingservice.event.RideMatchFailedEvent;
 import com.rideshare.matchingservice.event.RideMatchedEvent;
 import com.rideshare.matchingservice.event.RideRequestedEvent;
+import feign.FeignException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.kafka.annotation.KafkaListener;
@@ -24,9 +26,10 @@ public class MatchingService {
     private static final double SEARCH_RADIUS_KM = 5.0;
 
     private final LocationClient locationClient;
+    private final RideAssignmentClient rideAssignmentClient;
     private final KafkaTemplate<String, Object> kafkaTemplate;
 
-    @KafkaListener(topics = "ride.requested", groupId = "matching-service-group")
+    @KafkaListener(topics = "ride.requested", groupId = "${spring.kafka.consumer.group-id}")
     public void handleRideRequest(RideRequestedEvent event) {
         log.info("Matching ride {} near lat={}, lon={}",
                 event.getRideId(), event.getPickupLatitude(), event.getPickupLongitude());
@@ -50,21 +53,36 @@ public class MatchingService {
             return;
         }
 
-        NearByDriverResponse bestDriver = drivers.stream()
-                .min(Comparator.comparingDouble(NearByDriverResponse::getDistanceInKm)
+        List<NearByDriverResponse> candidates = drivers.stream()
+                .sorted(Comparator.comparingDouble(NearByDriverResponse::getDistanceInKm)
                         .thenComparing(NearByDriverResponse::getDriverId))
-                .orElseThrow();
+                .toList();
 
-        RideMatchedEvent matchedEvent = new RideMatchedEvent(
-                event.getRideId(),
-                event.getRiderId(),
-                bestDriver.getDriverId(),
-                bestDriver.getLatitude(),
-                bestDriver.getLongitude(),
-                bestDriver.getDistanceInKm());
+        for (NearByDriverResponse candidate : candidates) {
+            try {
+                rideAssignmentClient.reserveDriver(event.getRideId(), candidate.getDriverId());
+            } catch (FeignException.Conflict ex) {
+                log.info("Driver {} is already assigned; trying next candidate",
+                        candidate.getDriverId());
+                continue;
+            }
 
-        kafkaTemplate.send(RIDE_MATCHED_TOPIC, event.getRideId(), matchedEvent);
-        log.info("Matched ride {} with driver {}",
-                event.getRideId(), bestDriver.getDriverId());
+            RideMatchedEvent matchedEvent = new RideMatchedEvent(
+                    event.getRideId(),
+                    event.getRiderId(),
+                    candidate.getDriverId(),
+                    candidate.getLatitude(),
+                    candidate.getLongitude(),
+                    candidate.getDistanceInKm());
+            kafkaTemplate.send(RIDE_MATCHED_TOPIC, event.getRideId(), matchedEvent);
+            log.info("Matched ride {} with driver {}",
+                    event.getRideId(), candidate.getDriverId());
+            return;
+        }
+
+        kafkaTemplate.send(RIDE_MATCH_FAILED_TOPIC, event.getRideId(),
+                new RideMatchFailedEvent(event.getRideId(), event.getRiderId(),
+                        "All nearby drivers are assigned to active rides"));
+        log.info("No unassigned nearby drivers found for ride {}", event.getRideId());
     }
 }

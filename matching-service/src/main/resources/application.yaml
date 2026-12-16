@@ -20,3 +20,16 @@ server:
 
 location-service:
   url: ${LOCATION_SERVICE_URL:http://localhost:8082}
+
+ride-service:
+  url: ${RIDE_SERVICE_URL:http://localhost:8083}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  metrics:
+    distribution:
+      percentiles:
+        rides.match.duration: [0.5, 0.95, 0.99]

@@ -66,3 +66,86 @@ docker compose down
 ```
 
 To also remove the local MySQL data volume, use `docker compose down -v`.
+
+## Integration smoke test
+
+With infrastructure and all three services running, execute the live API/Kafka/Redis/MySQL flow:
+
+```bash
+python3 tests/integration/e2e_smoke.py
+```
+
+The test seeds a unique driver, verifies geospatial lookup, requests a ride, waits for Kafka matching, and starts/completes the ride. It prints the measured request-to-accept duration in milliseconds.
+
+## Performance and runtime metrics
+
+Install [k6](https://grafana.com/docs/k6/latest/set-up/install-k6/) on Ubuntu. Warm the services first, then collect API and geospatial performance with:
+
+```bash
+k6 run --summary-trend-stats 'avg,min,med,max,p(50),p(95),p(99)' performance/k6/api-geo.js
+```
+
+Collect end-to-end match latency under concurrent ride load (the script seeds a driver pool, requests rides, polls for matching, and completes accepted rides):
+
+```bash
+VUS=10 DRIVER_COUNT=10 DURATION=1m \
+  k6 run --summary-trend-stats 'avg,min,med,max,p(50),p(95),p(99)' \
+  performance/k6/e2e-matching.js
+```
+
+Use `VUS=30 DRIVER_COUNT=5` for a contention run. Matching only assigns a driver after ride-service has inserted a row in `active_driver_assignments`; its primary key makes an active driver assignment unique. The SQL duplicate count must remain `0`:
+
+```bash
+docker exec -i mysql-rideshare mysql -uroot -proot ride_db \
+  < performance/verify-active-assignments.sql
+```
+
+Sample JVM heap, process CPU, container CPU/memory, and Redis memory after the run:
+
+```bash
+bash performance/metrics-snapshot.sh
+```
+
+Actuator metrics are available at `/actuator/metrics` on each service. Useful series include `http.server.requests`, `jvm.memory.used`, `process.cpu.usage`, and ride-service's `rides.match.duration` timer. For the match timer:
+
+```bash
+curl 'http://localhost:8083/actuator/metrics/rides.match.duration'
+```
+
+For resume-quality results, record the date, commit SHA, OS/CPU/RAM, JDK, Docker versions, k6 version, VUs/duration, warm-up, and all metric outputs. Do not compare runs with different load profiles or machine conditions.
+
+### Initial local API/geo baseline
+
+Measured on 2026-12-16 against the running location service: Linux 7.0.0-44, Intel Core i7-1255U (10 cores / 12 threads), 14 GiB RAM, Java 21.0.6, Docker 29.10.1, k6 2.4.0; 5 VUs for 10 seconds, no warm-up. The API workload ran driver-location updates and nearby searches.
+
+| Result | Measurement |
+|---|---:|
+| Requests | 29,524 total / 2,952.3 combined RPS |
+| Iterations | 14,762 |
+| HTTP errors | 0 / 29,524 (0%) |
+| HTTP latency | p50 1.24 ms / p95 3.27 ms / p99 8.03 ms |
+| Nearby-search latency | p50 1.32 ms / p95 3.43 ms / p99 8.46 ms |
+| Redis memory | 1,113,208 bytes (`used_memory`) |
+| Infra CPU / memory snapshot | Kafka 1.65% / 512.9 MiB; MySQL 1.38% / 320.2 MiB; ZooKeeper 0.14% / 107 MiB; Redis 1.29% / 5.4 MiB |
+
+This is a short local baseline, not a production capacity claim.
+
+### E2E and concurrency smoke results
+
+Measured on 2026-12-17 using the updated services against local Redis, MySQL, and Kafka. This is a one-run smoke measurement, not a load-test percentile; the integration test polls every 200 ms.
+
+| Result | Measurement |
+|---|---:|
+| Request-to-accepted wall time | 447.98 ms |
+| `rides.match.duration` timer sample | 156.46 ms |
+| Concurrent reservation race for one driver | 1 HTTP 204, 1 HTTP 409; 1 assignment row |
+| Active duplicate-driver count after the race | 0 |
+| JVM heap used (ride / location / matching) | 70 / 49 / 36 MiB |
+| Process CPU ratio (ride / location / matching) | 0.00093 / 0.00000 / 0.00000 |
+| Redis used memory | 1,167,608 bytes |
+| Container CPU / memory (Kafka) | 2.18% / 524.1 MiB |
+| Container CPU / memory (MySQL) | 1.31% / 318.9 MiB |
+| Container CPU / memory (Redis) | 5.78% / 6.9 MiB |
+| Container CPU / memory (ZooKeeper) | 0.43% / 104.6 MiB |
+
+The timer sample is the server-side duration from ride creation to driver assignment; the smoke wall time also includes API calls and polling. Container CPU is a point-in-time `docker stats` sample and varies with background activity. Run the documented k6 workloads after restarting all three services to collect representative throughput and p50/p95/p99 results before quoting them.

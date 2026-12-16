@@ -6,17 +6,24 @@ import com.rideshare.rideservice.event.RideMatchedEvent;
 import com.rideshare.rideservice.event.RideMatchFailedEvent;
 import com.rideshare.rideservice.event.RideRequestedEvent;
 import com.rideshare.rideservice.exception.InvalidRideStateException;
+import com.rideshare.rideservice.exception.DriverAlreadyAssignedException;
 import com.rideshare.rideservice.exception.RideNotFoundException;
+import com.rideshare.rideservice.model.ActiveDriverAssignment;
 import com.rideshare.rideservice.model.Ride;
 import com.rideshare.rideservice.model.RideStatus;
+import com.rideshare.rideservice.repository.ActiveDriverAssignmentRepository;
 import com.rideshare.rideservice.repository.RideRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -27,7 +34,9 @@ import java.util.stream.Collectors;
 public class RideService {
 
     private final RideRepository rideRepository;
+    private final ActiveDriverAssignmentRepository activeDriverAssignmentRepository;
     private final KafkaTemplate<String, RideRequestedEvent> kafkaTemplate;
+    private final MeterRegistry meterRegistry;
 
     private static final String RIDE_REQUESTED_TOPIC = "ride.requested";
 
@@ -48,7 +57,7 @@ public class RideService {
         ride.setDropLatitude(rideRequest.getDropLatitude());
         ride.setDropLongitude(rideRequest.getDropLongitude());
         ride.setDropAddress(rideRequest.getDropAddress());
-        ride.setStatus(RideStatus.REQUESTED);
+        ride.setStatus(RideStatus.MATCHING);
         ride.setEstimatedFare(calculateEstimatedFare(rideRequest));
 
         Ride savedRide = rideRepository.save(ride);
@@ -70,20 +79,17 @@ public class RideService {
         kafkaTemplate.send(RIDE_REQUESTED_TOPIC, savedRide.getId(), event);
         log.info("RideRequestedEvent published to Kafka for ride: {}", savedRide.getId());
 
-        // Step 3: update status to matching
-        savedRide.setStatus(RideStatus.MATCHING);
-        rideRepository.save(savedRide);
-
         return mapToResponse(savedRide);
     }
 
-    @KafkaListener(topics = "ride.matched", groupId = "ride-service-group")
+    @KafkaListener(topics = "ride.matched", groupId = "${spring.kafka.consumer.group-id}")
+    @Transactional
     public void handleRideMatched(RideMatchedEvent event) {
         log.info("RideMatchedEvent received for ride: {}", event.getRideId());
         updateRideWithDriver(event.getRideId(), event.getDriverId());
     }
 
-    @KafkaListener(topics = "ride.match.failed", groupId = "ride-service-group")
+    @KafkaListener(topics = "ride.match.failed", groupId = "${spring.kafka.consumer.group-id}")
     public void handleRideMatchFailed(RideMatchFailedEvent event) {
         log.info("Ride match failed for ride {}: {}", event.getRideId(), event.getReason());
         markRideUnmatched(event.getRideId());
@@ -100,21 +106,45 @@ public class RideService {
         rideRepository.save(ride);
     }
 
+    @Transactional
     public void updateRideWithDriver(String rideId, String driverId) {
+        reserveDriverForRide(rideId, driverId);
+    }
+
+    @Transactional
+    public void reserveDriverForRide(String rideId, String driverId) {
         Ride ride = findRide(rideId);
+        if (driverId == null || driverId.isBlank()) {
+            throw new InvalidRideStateException("Driver Id is required to match a ride");
+        }
+        if (ride.getStatus() == RideStatus.ACCEPTED
+                && driverId.equals(ride.getDriverId())) {
+            return;
+        }
         if (ride.getStatus() != RideStatus.MATCHING) {
             throw new InvalidRideStateException(
                     "Ride cannot be matched. Current status: " + ride.getStatus());
         }
-        if (driverId == null || driverId.isBlank()) {
-            throw new InvalidRideStateException("Driver Id is required to match a ride");
+        try {
+            activeDriverAssignmentRepository.saveAndFlush(
+                    new ActiveDriverAssignment(driverId, rideId));
+        } catch (DataIntegrityViolationException ex) {
+            throw new DriverAlreadyAssignedException(driverId);
         }
 
         ride.setDriverId(driverId);
         ride.setStatus(RideStatus.ACCEPTED);
         rideRepository.save(ride);
+        if (ride.getCreatedAt() != null) {
+            Duration matchDuration = Duration.between(ride.getCreatedAt(), LocalDateTime.now());
+            if (!matchDuration.isNegative()) {
+                meterRegistry.timer("rides.match.duration", "outcome", "accepted")
+                        .record(matchDuration);
+            }
+        }
     }
 
+    @Transactional
     public RideResponse startRide(String rideId) {
         Ride ride = findRide(rideId);
         if (ride.getStatus() != RideStatus.ACCEPTED) {
@@ -127,6 +157,7 @@ public class RideService {
         return mapToResponse(ride);
     }
 
+    @Transactional
     public RideResponse completeRide(String rideId) {
         Ride ride = findRide(rideId);
         if (ride.getStatus() != RideStatus.RIDE_STARTED) {
@@ -137,9 +168,11 @@ public class RideService {
         ride.setCompletedAt(LocalDateTime.now());
         ride.setActualFare(ride.getEstimatedFare());
         rideRepository.save(ride);
+        activeDriverAssignmentRepository.deleteByRideId(rideId);
         return mapToResponse(ride);
     }
 
+    @Transactional
     public RideResponse cancelRide(String rideId) {
         Ride ride = findRide(rideId);
         if (ride.getStatus() != RideStatus.REQUESTED
@@ -151,6 +184,7 @@ public class RideService {
         }
         ride.setStatus(RideStatus.CANCELLED);
         rideRepository.save(ride);
+        activeDriverAssignmentRepository.deleteByRideId(rideId);
         return mapToResponse(ride);
     }
 

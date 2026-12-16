@@ -1,6 +1,7 @@
 package com.rideshare.rideservice.controller;
 
 import com.rideshare.rideservice.exception.InvalidRideStateException;
+import com.rideshare.rideservice.exception.DriverAlreadyAssignedException;
 import com.rideshare.rideservice.exception.RideNotFoundException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
@@ -35,6 +36,13 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(InvalidRideStateException.class)
     public ResponseEntity<Map<String, String>> handleInvalidRideState(
             InvalidRideStateException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(Map.of("error", ex.getMessage()));
+    }
+
+    @ExceptionHandler(DriverAlreadyAssignedException.class)
+    public ResponseEntity<Map<String, String>> handleDriverAlreadyAssigned(
+            DriverAlreadyAssignedException ex) {
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(Map.of("error", ex.getMessage()));
     }

@@ -19,6 +19,9 @@ public class Ride {
     @Id
     private String id;
 
+    @Version
+    private Long version;
+
     // rider who requested the ride
     @Column(nullable = false)
     private String riderId;

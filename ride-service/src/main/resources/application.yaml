@@ -34,6 +34,8 @@ management:
   endpoints:
     web:
       exposure:
-        include:
-          - health
-          - info
+        include: health,info,metrics
+  metrics:
+    distribution:
+      percentiles:
+        rides.match.duration: [0.5, 0.95, 0.99]
