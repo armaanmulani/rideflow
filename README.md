@@ -93,7 +93,7 @@ VUS=10 DRIVER_COUNT=10 DURATION=1m \
   performance/k6/e2e-matching.js
 ```
 
-Use `VUS=30 DRIVER_COUNT=5` for a contention run. Matching only assigns a driver after ride-service has inserted a row in `active_driver_assignments`; its primary key makes an active driver assignment unique. The SQL duplicate count must remain `0`:
+Use `VUS=30 DRIVER_COUNT=5` for a contention run. Matching only assigns a driver after ride-service has inserted a row in `active_driver_assignments`; its primary key makes an active driver assignment unique. The SQL check reports duplicates both in reservations and across active rides:
 
 ```bash
 docker exec -i mysql-rideshare mysql -uroot -proot ride_db \
@@ -148,4 +148,22 @@ Measured on 2026-12-17 using the updated services against local Redis, MySQL, an
 | Container CPU / memory (Redis) | 5.78% / 6.9 MiB |
 | Container CPU / memory (ZooKeeper) | 0.43% / 104.6 MiB |
 
-The timer sample is the server-side duration from ride creation to driver assignment; the smoke wall time also includes API calls and polling. Container CPU is a point-in-time `docker stats` sample and varies with background activity. Run the documented k6 workloads after restarting all three services to collect representative throughput and p50/p95/p99 results before quoting them.
+The timer sample is the server-side duration from ride creation to driver assignment; the smoke wall time also includes API calls and polling. Container CPU is a point-in-time `docker stats` sample and varies with background activity. The higher-concurrency section below records separate k6 runs.
+
+### Higher-concurrency stress results
+
+Measured 2026-12-17 on the same local machine and running services, with 30-second k6 runs. Each E2E iteration requests, polls, starts, and completes a ride; five seeded drivers are reused after each ride completes. RPS below is successful completed rides per second for E2E, and combined HTTP requests per second for geo.
+
+| Workload | VUs / drivers | Throughput | p50 / p95 / p99 | HTTP errors / checks |
+|---|---:|---:|---:|---:|
+| E2E matching | 25 / 5 | 84.64 rides/s | 218 / 427 / 437 ms | 0% / all checks passed |
+| E2E matching | 50 / 5 | 87.77 rides/s | 620 / 826 / 837 ms | 0% / all checks passed |
+| E2E matching | 100 / 5 | 80.46 rides/s | 1,230 / 1,860 / 2,070 ms | 0% / all checks passed |
+| Location update + geo search | 50 / — | 3,412.97 HTTP req/s | geo search: 9.49 / 36.68 / 45.26 ms | 0% / all checks passed |
+| Location update + geo search | 100 / — | 3,317.04 HTTP req/s | geo search: 30.72 / 66.46 / 85.83 ms | 0% / all checks passed |
+
+For these tested profiles, 25 VUs was the highest E2E load below the 500 ms p99 target; 50 VUs exceeded it. For geo, 50 VUs was below the 50 ms p99 target; 100 VUs exceeded it, while throughput did not increase. These are points on a local test machine, not a fully searched saturation boundary. E2E k6 checks observed every test ride accepted and completed during these runs; a matching-service restart was not injected, so this does not establish zero Kafka loss across a restart.
+
+The 50-VU E2E resource snapshot was Kafka 27.71% CPU / 647.6 MiB, MySQL 82.99% / 305.4 MiB, Redis 1.56% / 6.2 MiB, and ZooKeeper 0.12% / 100.4 MiB. At 100 VUs, the snapshot was Kafka 11.47% / 662 MiB, MySQL 118.43% / 307.4 MiB, Redis 1.77% / 5.9 MiB, and ZooKeeper 0.11% / 100.7 MiB. Ride-service heap sampled at 79 MiB (50 VUs) and 106 MiB (100 VUs). CPU is a point-in-time sample; MySQL can exceed 100% by using multiple cores.
+
+The reservation-table duplicate query returned `0`. The broader active-ride query found one pre-existing duplicate group: three still-`ACCEPTED` rides assigned to `driver:1`, created before these stress runs and missing two corresponding reservation rows. All recent k6 rides were `COMPLETED`. The old ride records were left unchanged; clean or complete that test data before using the whole database's active-ride count as a clean concurrency result.
