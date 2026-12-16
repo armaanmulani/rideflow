@@ -167,3 +167,23 @@ For these tested profiles, 25 VUs was the highest E2E load below the 500 ms p99 
 The 50-VU E2E resource snapshot was Kafka 27.71% CPU / 647.6 MiB, MySQL 82.99% / 305.4 MiB, Redis 1.56% / 6.2 MiB, and ZooKeeper 0.12% / 100.4 MiB. At 100 VUs, the snapshot was Kafka 11.47% / 662 MiB, MySQL 118.43% / 307.4 MiB, Redis 1.77% / 5.9 MiB, and ZooKeeper 0.11% / 100.7 MiB. Ride-service heap sampled at 79 MiB (50 VUs) and 106 MiB (100 VUs). CPU is a point-in-time sample; MySQL can exceed 100% by using multiple cores.
 
 The reservation-table duplicate query returned `0`. The broader active-ride query found one pre-existing duplicate group: three still-`ACCEPTED` rides assigned to `driver:1`, created before these stress runs and missing two corresponding reservation rows. All recent k6 rides were `COMPLETED`. The old ride records were left unchanged; clean or complete that test data before using the whole database's active-ride count as a clean concurrency result.
+
+### Matching-service restart under load
+
+Ran a 45-second E2E test at 20 VUs with 10 drivers and restarted only matching-service during the run; Kafka, ride-service, and location-service remained running. The k6 run used `RUN_ID=restarttest20261217-0050` and extended matching polling to 120 attempts so in-flight rides could finish after recovery.
+
+| Result | Measurement |
+|---|---:|
+| Ride requests / accepted / completed | 2,366 / 2,366 / 2,366 |
+| HTTP request errors / failed checks | 0% / 0 of 9,464 |
+| Request-to-accept p50 / p95 / p99 | 219 / 434 / 453 ms |
+| Longest request-to-accept during restart | 24.3 s |
+| Persisted test rides still `REQUESTED` or `MATCHING` | 0 |
+
+The restart caused a temporary matching delay (24.3-second maximum), but all 2,366 tagged rides reached `COMPLETED` after the consumer recovered; no lost ride-matching events were observed in this run. This is a single local recovery test, not a guarantee under all failures. The run can be queried by its ID:
+
+```bash
+RUN_ID=restarttest20261217-0050
+docker exec mysql-rideshare mysql -uroot -proot ride_db --batch \
+  -e "SELECT status, COUNT(*) FROM rides WHERE rider_id LIKE 'k6-${RUN_ID}-rider-%' GROUP BY status;"
+```

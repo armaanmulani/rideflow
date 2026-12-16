@@ -6,6 +6,7 @@ const locationBase = __ENV.LOCATION_URL || 'http://localhost:8082';
 const rideBase = __ENV.RIDE_URL || 'http://localhost:8083';
 const vus = Number(__ENV.VUS || 5);
 const driverCount = Number(__ENV.DRIVER_COUNT || vus);
+const matchPollAttempts = Number(__ENV.MATCH_POLL_ATTEMPTS || 30);
 const matchDuration = new Trend('ride_match_duration', true);
 const acceptedRides = new Counter('rides_accepted');
 const unmatchedRides = new Counter('rides_no_drivers_available');
@@ -19,7 +20,7 @@ export const options = {
 };
 
 export function setup() {
-  const runId = `${Date.now()}-${Math.floor(Math.random() * 1000000)}`;
+  const runId = __ENV.RUN_ID || `${Date.now()}-${Math.floor(Math.random() * 1000000)}`;
   for (let index = 0; index < driverCount; index += 1) {
     const response = http.post(
       `${locationBase}/api/v1/locations/drivers/update`,
@@ -64,7 +65,7 @@ export default function (data) {
   }
 
   let status;
-  for (let attempt = 0; attempt < 30; attempt += 1) {
+  for (let attempt = 0; attempt < matchPollAttempts; attempt += 1) {
     const response = http.get(`${rideBase}/api/v1/rides/${rideId}`);
     if (response.status !== 200) {
       continue;
