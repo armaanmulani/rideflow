@@ -10,6 +10,7 @@ spring:
       properties:
         spring.json.trusted.packages: "com.rideshare.*"
         spring.json.value.default.type: com.rideshare.matchingservice.event.RideRequestedEvent
+        spring.json.use.type.headers: false
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer

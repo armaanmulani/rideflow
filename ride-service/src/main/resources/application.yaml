@@ -25,6 +25,7 @@ spring:
       properties:
         spring.json.trusted.packages: "com.rideshare.*"
         spring.json.value.default.type: com.rideshare.rideservice.event.RideMatchedEvent
+        spring.json.use.type.headers: false
 
 server:
   port: 8083
