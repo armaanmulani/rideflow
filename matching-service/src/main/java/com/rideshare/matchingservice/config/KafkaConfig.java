@@ -23,4 +23,12 @@ public class KafkaConfig {
                 .replicas(1)
                 .build();
     }
+
+    @Bean
+    public NewTopic rideMatchFailedTopic() {
+        return TopicBuilder.name("ride.match.failed")
+                .partitions(3)
+                .replicas(1)
+                .build();
+    }
 }

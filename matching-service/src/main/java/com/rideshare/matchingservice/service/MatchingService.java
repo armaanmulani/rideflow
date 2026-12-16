@@ -2,6 +2,7 @@ package com.rideshare.matchingservice.service;
 
 import com.rideshare.matchingservice.client.LocationClient;
 import com.rideshare.matchingservice.dto.NearByDriverResponse;
+import com.rideshare.matchingservice.event.RideMatchFailedEvent;
 import com.rideshare.matchingservice.event.RideMatchedEvent;
 import com.rideshare.matchingservice.event.RideRequestedEvent;
 import lombok.RequiredArgsConstructor;
@@ -19,10 +20,11 @@ import java.util.List;
 public class MatchingService {
 
     private static final String RIDE_MATCHED_TOPIC = "ride.matched";
+    private static final String RIDE_MATCH_FAILED_TOPIC = "ride.match.failed";
     private static final double SEARCH_RADIUS_KM = 5.0;
 
     private final LocationClient locationClient;
-    private final KafkaTemplate<String, RideMatchedEvent> kafkaTemplate;
+    private final KafkaTemplate<String, Object> kafkaTemplate;
 
     @KafkaListener(topics = "ride.requested", groupId = "matching-service-group")
     public void handleRideRequest(RideRequestedEvent event) {
@@ -34,13 +36,23 @@ public class MatchingService {
                 event.getPickupLongitude(),
                 SEARCH_RADIUS_KM);
 
-        if (drivers == null || drivers.isEmpty()) {
-            log.warn("No nearby drivers found for ride {}", event.getRideId());
+        if (drivers == null) {
+            throw new IllegalStateException(
+                    "Location service returned no response for ride " + event.getRideId());
+        }
+
+        if (drivers.isEmpty()) {
+            kafkaTemplate.send(RIDE_MATCH_FAILED_TOPIC, event.getRideId(),
+                    new RideMatchFailedEvent(event.getRideId(), event.getRiderId(),
+                            "No drivers found within " + SEARCH_RADIUS_KM + " km"));
+            log.info("No nearby drivers found for ride {}; published match failure",
+                    event.getRideId());
             return;
         }
 
         NearByDriverResponse bestDriver = drivers.stream()
-                .min(Comparator.comparingDouble(NearByDriverResponse::getDistanceInKm))
+                .min(Comparator.comparingDouble(NearByDriverResponse::getDistanceInKm)
+                        .thenComparing(NearByDriverResponse::getDriverId))
                 .orElseThrow();
 
         RideMatchedEvent matchedEvent = new RideMatchedEvent(

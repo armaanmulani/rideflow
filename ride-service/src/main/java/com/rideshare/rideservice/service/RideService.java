@@ -3,6 +3,7 @@ package com.rideshare.rideservice.service;
 import com.rideshare.rideservice.dto.RideRequest;
 import com.rideshare.rideservice.dto.RideResponse;
 import com.rideshare.rideservice.event.RideMatchedEvent;
+import com.rideshare.rideservice.event.RideMatchFailedEvent;
 import com.rideshare.rideservice.event.RideRequestedEvent;
 import com.rideshare.rideservice.exception.InvalidRideStateException;
 import com.rideshare.rideservice.exception.RideNotFoundException;
@@ -80,6 +81,23 @@ public class RideService {
     public void handleRideMatched(RideMatchedEvent event) {
         log.info("RideMatchedEvent received for ride: {}", event.getRideId());
         updateRideWithDriver(event.getRideId(), event.getDriverId());
+    }
+
+    @KafkaListener(topics = "ride.match.failed", groupId = "ride-service-group")
+    public void handleRideMatchFailed(RideMatchFailedEvent event) {
+        log.info("Ride match failed for ride {}: {}", event.getRideId(), event.getReason());
+        markRideUnmatched(event.getRideId());
+    }
+
+    public void markRideUnmatched(String rideId) {
+        Ride ride = findRide(rideId);
+        if (ride.getStatus() != RideStatus.MATCHING) {
+            throw new InvalidRideStateException(
+                    "Ride cannot be marked unmatched. Current status: " + ride.getStatus());
+        }
+
+        ride.setStatus(RideStatus.NO_DRIVERS_AVAILABLE);
+        rideRepository.save(ride);
     }
 
     public void updateRideWithDriver(String rideId, String driverId) {

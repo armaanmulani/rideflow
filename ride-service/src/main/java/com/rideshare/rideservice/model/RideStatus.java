@@ -14,5 +14,6 @@ public enum RideStatus {
     DRIVER_ARRIVING,
     RIDE_STARTED,
     COMPLETED,
-    CANCELLED
+    CANCELLED,
+    NO_DRIVERS_AVAILABLE
 }

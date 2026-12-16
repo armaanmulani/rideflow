@@ -80,6 +80,17 @@ class RideServiceLifecycleTests {
     }
 
     @Test
+    void marksRideWithoutAvailableDriversAsUnmatched() {
+        Ride ride = rideWithStatus(RideStatus.MATCHING);
+        when(rideRepository.findById("ride-1")).thenReturn(Optional.of(ride));
+
+        rideService.markRideUnmatched("ride-1");
+
+        assertEquals(RideStatus.NO_DRIVERS_AVAILABLE, ride.getStatus());
+        verify(rideRepository).save(ride);
+    }
+
+    @Test
     void reportsMissingRideWithSpecificException() {
         when(rideRepository.findById("missing")).thenReturn(Optional.empty());
 
