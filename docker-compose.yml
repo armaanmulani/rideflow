@@ -1,37 +1,37 @@
-version: '3.8'
-
 services:
 
-  # ─────────────────────────────────────────
-  # REDIS — Driver Location Storage
-  # ─────────────────────────────────────────
   redis:
-    image: redis:latest
+    image: redis:7-alpine
     container_name: redis-geo
     ports:
       - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     networks:
       - rideshare-network
 
-  # ─────────────────────────────────────────
-  # MYSQL — Ride Data Storage
-  # ─────────────────────────────────────────
   mysql:
     image: mysql:8.0
     container_name: mysql-rideshare
     environment:
-      MYSQL_ROOT_PASSWORD: root
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
       MYSQL_DATABASE: ride_db
     ports:
       - "3306:3306"
     volumes:
       - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p$${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
     networks:
       - rideshare-network
 
-  # ─────────────────────────────────────────
-  # ZOOKEEPER — Required by Kafka
-  # ─────────────────────────────────────────
   zookeeper:
     image: confluentinc/cp-zookeeper:7.4.0
     container_name: zookeeper
@@ -43,14 +43,12 @@ services:
     networks:
       - rideshare-network
 
-  # ─────────────────────────────────────────
-  # KAFKA — Event Streaming
-  # ─────────────────────────────────────────
   kafka:
     image: confluentinc/cp-kafka:7.4.0
     container_name: kafka
     depends_on:
-      - zookeeper
+      zookeeper:
+        condition: service_started
     ports:
       - "9092:9092"
     environment:
@@ -61,6 +59,12 @@ services:
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server localhost:29092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
     networks:
       - rideshare-network
 
