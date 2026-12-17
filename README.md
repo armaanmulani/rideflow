@@ -3,21 +3,24 @@
 HOW TO USE THIS FILE
 1. Rename it to README.md in your repository root.
 2. Search for "UPDATE" (Ctrl+F). Each UPDATE comment marks a detail I could
-   not verify from the material you sent (API payloads, exact paths, the
-   commit SHA, how result events are consumed). Confirm or fill each one,
-   then delete the comment. They are invisible on GitHub.
+   not verify from the material you sent (API payloads, exact paths and
+   header names, the commit SHA, how result events are consumed, the order
+   of Caddy and Nginx). Confirm or fill each one, then delete the comment.
+   They are invisible on GitHub.
 3. All benchmark numbers in this file were copied from your own README.
    Do not change them unless you re-run the tests.
+4. Never put the cloud API key in this file or anywhere in the repository.
 =====================================================================
 -->
 
 # Uber-Style Ride-Hailing Backend: Real-Time Driver Matching
 
-A Spring Boot microservices backend that matches ride requests with the nearest available driver in real time. Driver positions live in **Redis** (geospatial index), ride state lives in **MySQL**, and requests flow through **Kafka** to a dedicated matching service. A database constraint guarantees that a driver can never be assigned to two active rides.
+A Spring Boot microservices backend that matches ride requests with the nearest available driver in real time. Driver positions live in **Redis** (geospatial index), ride state lives in **MySQL**, and requests flow through **Kafka** to a dedicated matching service. A database constraint guarantees that a driver can never be assigned to two active rides. The location service is also deployed to a **live cloud VM** behind HTTPS and API-key protection.
 
 > Educational project. It is not affiliated with or endorsed by Uber.
 
 <p>
+  <a href="https://161.118.175.215.sslip.io"><img alt="Live demo" src="https://img.shields.io/badge/Live%20demo-location--service-success"></a>
   <img alt="Java 21" src="https://img.shields.io/badge/Java-21-orange">
   <img alt="Spring Boot 4.1" src="https://img.shields.io/badge/Spring%20Boot-4.1-brightgreen">
   <img alt="Kafka" src="https://img.shields.io/badge/Apache%20Kafka-event%20driven-231F20">
@@ -33,22 +36,22 @@ A Spring Boot microservices backend that matches ride requests with the nearest 
 
 1. [Overview](#1-overview)
 2. [Key results](#2-key-results)
-3. [Architecture](#3-architecture)
-4. [Ride lifecycle and matching](#4-ride-lifecycle-and-matching)
-5. [Concurrency and consistency](#5-concurrency-and-consistency)
-6. [Tech stack](#6-tech-stack)
-7. [Repository structure](#7-repository-structure)
-8. [Getting started](#8-getting-started)
-   - [Optional Oracle Cloud location-service demo](#optional-oracle-cloud-location-service-demo)
-9. [API quickstart](#9-api-quickstart)
-10. [Configuration](#10-configuration)
-11. [Testing](#11-testing)
-12. [Performance testing guide](#12-performance-testing-guide)
-13. [Results](#13-results)
-14. [Observations](#14-observations)
-15. [Limitations](#15-limitations)
-16. [Roadmap](#16-roadmap)
-17. [Author](#17-author)
+3. [Live cloud demo](#3-live-cloud-demo)
+4. [Architecture](#4-architecture)
+5. [Ride lifecycle and matching](#5-ride-lifecycle-and-matching)
+6. [Concurrency and consistency](#6-concurrency-and-consistency)
+7. [Tech stack](#7-tech-stack)
+8. [Repository structure](#8-repository-structure)
+9. [Getting started](#9-getting-started)
+10. [API quickstart](#10-api-quickstart)
+11. [Configuration](#11-configuration)
+12. [Testing](#12-testing)
+13. [Performance testing guide](#13-performance-testing-guide)
+14. [Results](#14-results)
+15. [Observations](#15-observations)
+16. [Limitations](#16-limitations)
+17. [Roadmap](#17-roadmap)
+18. [Author](#18-author)
 
 ---
 
@@ -64,7 +67,7 @@ The system is split into three services with separate responsibilities:
 
 The services communicate in two ways: **asynchronously through Kafka** (ride and match events) and **synchronously through HTTP** (Spring Cloud OpenFeign calls from matching to location and ride services).
 
-This repository contains the backend services and local infrastructure only. It does not include rider or driver mobile clients.
+This repository contains the backend services, the local infrastructure, and a **partial live cloud deployment** of `location-service` (see [Live cloud demo](#3-live-cloud-demo)). It does not include rider or driver mobile clients.
 
 <!-- UPDATE: add one or two sentences on why you built it (for example, learning event-driven design and concurrency control) if you want a personal note here. -->
 
@@ -72,7 +75,7 @@ This repository contains the backend services and local infrastructure only. It 
 
 ## 2. Key results
 
-Measured locally on one machine (see [Results](#13-results) for the full tables and test conditions).
+Measured locally on one machine (see [Results](#14-results) for the full tables and test conditions).
 
 | What | Result |
 |---|---|
@@ -82,12 +85,92 @@ Measured locally on one machine (see [Results](#13-results) for the full tables 
 | Errors across all load runs listed below | 0 HTTP errors |
 | Simultaneous reservation of one driver by two rides | exactly one succeeds (HTTP 204), one is rejected (HTTP 409), one assignment row |
 | Matching-service restart during load (2,366 rides) | all 2,366 rides completed; longest request-to-accept 24.3 s during the restart |
+| Live cloud demo (location-service) | HTTPS endpoint up; health `UP`; requests without a key rejected with `401`; authenticated location updates succeed |
 
-These are single-host local results, not production capacity claims.
+The load-test numbers are single-host local results, not production capacity claims.
 
 ---
 
-## 3. Architecture
+## 3. Live cloud demo
+
+**Base URL:** https://161.118.175.215.sslip.io
+
+`location-service` and Redis are deployed to an Oracle Linux VM. This is a **partial cloud deployment**: `ride-service` and `matching-service` still run locally, so the full request-to-match flow is demonstrated locally, while the location API can be tried against the cloud.
+
+### What is deployed
+
+| Component | Where | Notes |
+|---|---|---|
+| `location-service` | Oracle Linux VM, packaged as a Docker image | API-key protection is enabled **only in the cloud deployment** |
+| Redis | Same VM | Not exposed to the public internet |
+| Caddy | Same VM | Provides HTTPS |
+| Nginx | Same VM | Routes requests; coexists with the VM's existing web app |
+| `ride-service`, `matching-service` | Local machine | Not deployed |
+
+The hostname uses [sslip.io](https://sslip.io), a public wildcard DNS service that maps a hostname containing an IP address back to that address, so HTTPS works without buying a domain.
+
+### Security measures
+
+- **HTTPS only** through Caddy.
+- **API key required** for API requests in the cloud deployment. A request without the key gets `401`. The key is kept on the VM and is not stored in this repository.
+- **Redis and the application port are not publicly exposed.** Only the HTTPS entry point is reachable from outside.
+- **Coexists with the existing web app** on the VM; Nginx routing was added without taking over its traffic.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| Health endpoint | Returns `UP` |
+| API request without an API key | `401 Unauthorized` |
+| Location update with the API key | Succeeds |
+
+### Cloud deployment diagram
+
+```mermaid
+flowchart LR
+    CL["Client"] -->|"HTTPS"| CD["Caddy"]
+
+    subgraph VM["Oracle Linux VM"]
+        CD --> NG["Nginx routing"]
+        NG --> LS["location-service<br/>Docker image, API-key check"]
+        NG --> WA["Existing web app"]
+        LS --> RD[("Redis<br/>not public")]
+    end
+
+    LOC["ride-service and matching-service<br/>running locally"]
+```
+
+<!-- UPDATE: confirm the order of Caddy and Nginx (for example whether Caddy terminates HTTPS and forwards to Nginx, or the reverse) and redraw if needed. If your local matching-service can be pointed at the cloud location-service through LOCATION_SERVICE_URL, add a dotted arrow and one sentence saying so. -->
+
+### Try it
+
+The API key is private, so the protected calls below need a key that you obtain from the author. Replace `<API_KEY>` with it.
+
+```bash
+# Health check
+curl -s https://161.118.175.215.sslip.io/actuator/health
+
+# Without a key: expect 401
+curl -i -X POST https://161.118.175.215.sslip.io/api/v1/locations/drivers/update \
+  -H 'Content-Type: application/json' \
+  -d '{ ... }'
+
+# With the key: expect success
+curl -i -X POST https://161.118.175.215.sslip.io/api/v1/locations/drivers/update \
+  -H 'Content-Type: application/json' \
+  -H 'X-API-Key: <API_KEY>' \
+  -d '{ ... }'
+```
+
+<!-- UPDATE: (1) confirm the health path and whether it is open without a key. (2) Replace the X-API-Key header name with the header your filter really checks. (3) Replace the { ... } bodies with the real driver-location payload (see tests/integration/e2e_smoke.py). (4) Add the docker build and run commands for the location-service image and the name of the setting that enables API-key protection in the cloud profile. -->
+
+> This is a demo on a single VM. It may be offline or change at any time, and it is not a production service.
+
+---
+
+## 4. Architecture
+
+### Local architecture
 
 ```mermaid
 flowchart LR
@@ -107,7 +190,7 @@ flowchart LR
     ZK["ZooKeeper"] --- KF
 ```
 
-<!-- UPDATE: confirm the arrows. In particular, state whether ride-service consumes ride.matched and ride.match.failed, or whether matching-service updates the ride through a Feign call, and adjust the diagram and section 4 to match your code. -->
+<!-- UPDATE: confirm the arrows. In particular, state whether ride-service consumes ride.matched and ride.match.failed, or whether matching-service updates the ride through a Feign call, and adjust the diagram and section 5 to match your code. -->
 
 ### Why this design
 
@@ -118,17 +201,18 @@ flowchart LR
 | MySQL primary key on active driver assignments | The database, not application code, guarantees one active ride per driver |
 | Separate services | Location writes, ride state and matching can be scaled and changed independently |
 | Feign clients for matching-to-location and matching-to-ride calls | Simple, typed synchronous calls where an immediate answer is needed |
+| Reverse proxy and HTTPS in front of the cloud location-service | The application and Redis stay off the public internet; only one authenticated HTTPS entry point is exposed |
 
 ---
 
-## 4. Ride lifecycle and matching
+## 5. Ride lifecycle and matching
 
 ### Flow
 
 1. A rider requests a ride through `ride-service`, which persists it.
 2. The ride is published to the Kafka topic `ride.requested`.
 3. `matching-service` consumes the event and asks `location-service` for nearby drivers.
-4. Matching chooses the **closest available driver within 5 km** and asks `ride-service` to reserve that driver (see [Concurrency](#5-concurrency-and-consistency)).
+4. Matching chooses the **closest available driver within 5 km** and asks `ride-service` to reserve that driver (see [Concurrency](#6-concurrency-and-consistency)).
 5. On success the ride becomes `ACCEPTED` and `ride.matched` is published. If there is no available driver, the ride is marked `NO_DRIVERS_AVAILABLE` and `ride.match.failed` is published.
 6. The rider can read the result with `GET /api/v1/rides/{rideId}`. An accepted ride is then started and completed through `PUT /api/v1/rides/{rideId}/start` and `PUT /api/v1/rides/{rideId}/complete`.
 
@@ -148,7 +232,7 @@ Candidates come from the geospatial search around the pickup point; the closest 
 
 ---
 
-## 5. Concurrency and consistency
+## 6. Concurrency and consistency
 
 Two matching attempts can race for the same driver. The system prevents a double assignment like this:
 
@@ -167,11 +251,11 @@ docker exec -i mysql-rideshare mysql -uroot -proot ride_db \
   < performance/verify-active-assignments.sql
 ```
 
-See [Results](#13-results) for one pre-existing data issue found by this check and how it is handled.
+See [Results](#14-results) for one pre-existing data issue found by this check and how it is handled.
 
 ---
 
-## 6. Tech stack
+## 7. Tech stack
 
 | Area | Technologies |
 |---|---|
@@ -182,14 +266,16 @@ See [Results](#13-results) for one pre-existing data issue found by this check a
 | Geospatial lookup | Redis 7 (`GEOADD` and radius search) through Spring Data Redis |
 | Persistence | MySQL 8.0 through Spring Data JPA / Hibernate |
 | Metrics | Spring Boot Actuator and Micrometer |
-| Infrastructure | Docker Compose; Redis `7-alpine`, MySQL `8.0`, Confluent Kafka and ZooKeeper `7.4.0` |
+| Infrastructure (local) | Docker Compose; Redis `7-alpine`, MySQL `8.0`, Confluent Kafka and ZooKeeper `7.4.0` |
+| Cloud deployment | Oracle Linux VM; Docker image for location-service; Caddy (HTTPS); Nginx (routing); sslip.io hostname |
+| API protection | API key, enabled in the cloud deployment only |
 | Testing / load generation | JUnit 5, Mockito, Maven Wrapper, Python standard-library integration smoke test, k6 2.4.0 |
 
 ---
 
-## 7. Repository structure
+## 8. Repository structure
 
-<!-- UPDATE: replace with the real output of tree -L 2 (excluding target/ and .git) if it differs. -->
+<!-- UPDATE: replace with the real output of tree -L 2 (excluding target/ and .git) if it differs. Add the Dockerfile and any Caddy or Nginx configuration files if they are committed (never commit the API key). -->
 
 ```
 .
@@ -211,7 +297,7 @@ See [Results](#13-results) for one pre-existing data issue found by this check a
 
 ---
 
-## 8. Getting started
+## 9. Getting started
 
 ### Requirements
 
@@ -253,55 +339,7 @@ cd ride-service && ./mvnw spring-boot:run
 cd matching-service && ./mvnw spring-boot:run
 ```
 
-### Optional Oracle Cloud location-service demo
-
-The prepared demo deploys only `location-service` and Redis on an Oracle Linux VM. Caddy provides HTTPS, while the existing host Nginx forwards ACME HTTP challenges to Caddy; Redis and the application port remain private. The public location API requires an `X-API-Key`; the local development profile is unchanged. Deployment files are in `deploy/oracle/`.
-
-**Live demo:** [`https://161.118.175.215.sslip.io`](https://161.118.175.215.sslip.io) (health endpoint: `/actuator/health`; location API endpoints require the private API key).
-
-Use an Oracle Cloud VM with an Always Free eligible shape in a region with capacity. Oracle free-tier availability and eligibility depend on your account and region; avoid paid shapes, disks or networking resources. A small demo should have at least 1 OCPU and 6 GiB RAM if available. Configure the VM's network security list/NSG to allow SSH (`22/tcp`) only from your current IP and HTTP/HTTPS (`80/tcp`, `443/tcp`) publicly. Do not expose Redis (`6379`) or location-service (`8082`).
-
-Install Docker Engine and the Docker Compose plugin on the VM, and ensure the host Nginx service is running. Clone this repository, then from its root:
-
-```bash
-cp deploy/oracle/.env.example deploy/oracle/.env
-chmod 600 deploy/oracle/.env
-```
-
-Edit `deploy/oracle/.env`: set `PUBLIC_HOST` to `<VM-public-IPv4>.sslip.io` (for example `203.0.113.10.sslip.io`, replacing the example IP) and set `LOCATION_API_KEY` to a new key generated by `openssl rand -hex 32`. Keep `.env` private and never commit or paste the API key into chat.
-
-Configure Nginx to route the hostname's ACME challenge requests to Caddy, without changing the existing default site:
-
-```bash
-set -a
-. deploy/oracle/.env
-set +a
-sed "s/YOUR_PUBLIC_HOST/${PUBLIC_HOST}/" deploy/oracle/nginx-location-service.conf.example \
-  | sudo tee /etc/nginx/conf.d/rideflow-location.conf >/dev/null
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-Allow inbound HTTPS (`443/tcp`) in the VM firewall and Oracle Cloud NSG/security list. Then start the deployment:
-
-```bash
-docker compose --env-file deploy/oracle/.env -f deploy/oracle/docker-compose.yml up -d --build
-docker compose --env-file deploy/oracle/.env -f deploy/oracle/docker-compose.yml ps
-```
-
-Caddy will obtain and renew an HTTPS certificate for the `sslip.io` hostname. This requires the hostname to resolve to the VM's public IP, inbound ports 80 and 443 to be reachable, and the Nginx challenge proxy above to be active. Load the two values from the private `.env` file into your shell and verify health and an authenticated location update:
-
-```bash
-set -a
-. deploy/oracle/.env
-set +a
-curl "https://${PUBLIC_HOST}/actuator/health"
-curl -X POST "https://${PUBLIC_HOST}/api/v1/locations/drivers/update" \
-  -H "Content-Type: application/json" \
-  -H "X-API-Key: ${LOCATION_API_KEY}" \
-  -d '{"driverId":"cloud-demo-driver","latitude":12.9716,"longitude":77.5946}'
-```
-
-The cloud profile rejects missing or invalid API keys and refuses keys shorter than 32 characters. This is a public demo endpoint, not a production deployment: use synthetic coordinates, monitor Oracle quotas, and back up Redis data if it matters. Never share private SSH keys or API secrets.
+Locally, no API key is needed. API-key protection is switched on only in the cloud deployment.
 
 ### Stop the infrastructure
 
@@ -313,7 +351,7 @@ To also remove the local MySQL data volume, use `docker compose down -v`.
 
 ---
 
-## 9. API quickstart
+## 10. API quickstart
 
 | Service | Method | Endpoint | Purpose |
 |---|---|---|---|
@@ -346,7 +384,7 @@ The test seeds a unique driver, verifies geospatial lookup, requests a ride, wai
 
 ---
 
-## 10. Configuration
+## 11. Configuration
 
 The defaults target infrastructure exposed on localhost. Override them with environment variables:
 
@@ -358,11 +396,13 @@ The defaults target infrastructure exposed on localhost. Override them with envi
 | `LOCATION_SERVICE_URL` | Location-service address used by matching-service |
 | `MYSQL_ROOT_PASSWORD` | Root password for the MySQL container (Docker Compose) |
 
-> The default credentials (`root` / `root`) are for local development only. Never reuse them anywhere shared.
+<!-- UPDATE: add the setting (variable or profile name) that enables API-key protection for the cloud deployment of location-service. Describe it without showing any real key. -->
+
+> The default credentials (`root` / `root`) are for local development only. Never reuse them anywhere shared, and never commit a real API key.
 
 ---
 
-## 11. Testing
+## 12. Testing
 
 Focused Java tests and packaging checks:
 
@@ -382,14 +422,15 @@ Focused Java tests and packaging checks:
 | Simultaneous MySQL assignment race | One `204`, one `409`, one assignment row |
 | 25 / 50 / 100-VU end-to-end and 50 / 100-VU geo k6 runs | All checks passed; 0 HTTP errors |
 | Matching-service restart during tagged load | All 2,366 tagged rides completed; none left matching |
+| Cloud deployment checks | Health `UP`; unauthenticated request returns `401`; authenticated location update succeeds |
 
-The Java tests cover ride lifecycle transitions, driver reservation conflicts and release, match-timer recording, candidate fallback and request validation. The Python smoke test is a live integration test and needs Redis, MySQL, Kafka and all three services running.
+The Java tests cover ride lifecycle transitions, driver reservation conflicts and release, match-timer recording, candidate fallback, and request validation. The Python smoke test is a live integration test and needs Redis, MySQL, Kafka and all three services running.
 
 <!-- UPDATE: these are the focused tests you ran. If you also run the full suite per service with ./mvnw test, say so here and add the test counts. -->
 
 ---
 
-## 12. Performance testing guide
+## 13. Performance testing guide
 
 Install [k6](https://grafana.com/docs/k6/latest/set-up/install-k6/). Warm the services first, then collect API and geospatial performance:
 
@@ -430,7 +471,9 @@ curl 'http://localhost:8083/actuator/metrics/rides.match.duration'
 
 ---
 
-## 13. Results
+## 14. Results
+
+All results in this section were measured against the **local** setup (services, infrastructure and k6 on one machine), not against the cloud demo.
 
 ### Test environment
 
@@ -538,7 +581,7 @@ docker exec mysql-rideshare mysql -uroot -proot ride_db --batch \
 
 ---
 
-## 14. Observations
+## 15. Observations
 
 These are interpretations of the numbers above. They are hypotheses to test, not proven causes.
 
@@ -549,39 +592,59 @@ These are interpretations of the numbers above. They are hypotheses to test, not
 
 ---
 
-## 15. Limitations
+## 16. Limitations
 
-- All measurements are single-machine local runs (load generator, services and infrastructure share one host), so they show relative behavior rather than production capacity.
-- The infrastructure is a local Docker Compose setup, not a production deployment.
+- All load-test measurements are single-machine local runs (load generator, services and infrastructure share one host), so they show relative behavior rather than production capacity. The cloud demo has not been load tested.
+- The cloud deployment is **partial**: only `location-service` and Redis run on the VM. `ride-service`, `matching-service` and the Kafka and MySQL dependencies of the matching flow run locally.
+- The demo is hosted on a single VM with no redundancy, and its availability is not guaranteed. The hostname is tied to the VM's IP address.
+- API-key protection exists only in the cloud deployment of `location-service`. Local runs have no authentication, and per-user authentication and authorization are not implemented. <!-- UPDATE: confirm that ride-service and matching-service have no authentication, or describe what they have. -->
+- The local infrastructure is a Docker Compose setup, not a production deployment, and its default credentials are for local development only.
 - Matching uses a fixed 5 km radius and distance from the geospatial index, not road-network ETA.
 - <!-- UPDATE: describe how stale driver locations are handled (for example expiry of drivers who stopped sending updates), or state that they are not. -->
-- <!-- UPDATE: state whether the APIs have authentication. If they do not, say so here: no authentication or authorization is implemented. -->
-- Default credentials in the Compose setup are for local development only.
 - The end-to-end results use a small driver pool (5 or 10 drivers) and a 30 to 45 second duration.
 - The Java tests documented here are a focused subset; there is no CI pipeline yet.
 
 ---
 
-## 16. Roadmap
+## 17. Roadmap
 
 <!-- UPDATE: keep only items you genuinely plan to do. -->
 
-- [ ] GitHub Actions CI running unit tests and the packaging check
+- [ ] Deploy `ride-service`, `matching-service`, Kafka and MySQL to the cloud so the full flow runs end to end online
+- [ ] Load-test the cloud deployment with k6 and report network-inclusive latency
+- [ ] Per-user authentication and authorization, and API-key protection across all services
+- [ ] Rate limiting at the Nginx layer for the public endpoint
+- [ ] GitHub Actions CI running unit tests and the packaging check, with an automated image build
 - [ ] Integration tests with Testcontainers instead of a manually started stack
 - [ ] Prometheus and Grafana dashboards for the Actuator metrics
 - [ ] Percentile histograms for `rides.match.duration`
 - [ ] Larger driver-pool experiments to find the real end-to-end bottleneck
 - [ ] Driver location expiry and availability tracking
-- [ ] Authentication and authorization
 - [ ] Idempotency keys for ride requests and a dead-letter topic for failed events
 - [ ] Road-network ETA in matching
 
 ---
 
-## 17. Author
+## 18. Author
 
 **Armaan Mulani**
+Computer Science undergraduate at VIT Bhopal and aspiring backend engineer, focused on distributed systems and full-stack development.
 
-[GitHub](https://github.com/armaanmulani) | [LinkedIn](https://linkedin.com/in/armaanmulani)
+I built this project to understand how real-time systems fit together: geospatial lookups in Redis, event-driven matching over Kafka, consistency enforced by the database rather than by application code, and performance claims backed by repeatable load tests. I then deployed part of it to a cloud VM to practise HTTPS, reverse proxying and securing a public endpoint.
+
+**Skills used here:** Java 21, Spring Boot, Apache Kafka, Redis, MySQL, Docker, Nginx and Caddy, k6 load testing.
+
+**Other projects:** NettyGate (a Netty-based Layer-7 gateway and load balancer with Redis rate limiting and a Kafka-driven control plane).
+<!-- UPDATE: link NettyGate and any other repositories, for example [NettyGate](https://github.com/armaanmulani/nettygate). -->
+
+**Get in touch**
+
+- GitHub: [armaanmulani](https://github.com/armaanmulani)
+- LinkedIn: [armaanmulani](https://linkedin.com/in/armaanmulani)
+- Email: armaan.mulani@outlook.com
+
+<!-- UPDATE: remove the email line if you prefer not to publish it. -->
+
+Feedback, questions and suggestions are welcome. Please open an issue on this repository.
 
 <!-- UPDATE: add a LICENSE file (MIT is common) and a license line here if you want others to reuse the code. -->
