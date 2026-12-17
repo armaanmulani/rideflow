@@ -4,11 +4,63 @@ services:
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis-data:/data
+    mem_limit: 384m
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
+    networks:
+      - backend
+    restart: unless-stopped
+
+  mysql:
+    image: mysql:8.0
+    command: ["--innodb-buffer-pool-size=256M", "--max-connections=80"]
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in the deployment environment}
+      MYSQL_DATABASE: ride_db
+      MYSQL_USER: ride_app
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in the deployment environment}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p$${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      - backend
+    restart: unless-stopped
+
+  kafka:
+    image: apache/kafka:3.9.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:29092,CONTROLLER://:29093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_HEAP_OPTS: -Xms256M -Xmx512M
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:29092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+      start_period: 60s
     networks:
       - backend
     restart: unless-stopped
@@ -21,11 +73,58 @@ services:
       SPRING_PROFILES_ACTIVE: cloud
       REDIS_HOST: redis
       LOCATION_API_KEY: ${LOCATION_API_KEY:?Set LOCATION_API_KEY in the deployment environment}
+    mem_limit: 768m
     depends_on:
       redis:
         condition: service_healthy
     expose:
       - "8082"
+    networks:
+      - backend
+    restart: unless-stopped
+
+  ride-service:
+    build:
+      context: ../../ride-service
+      dockerfile: Dockerfile
+    environment:
+      SPRING_PROFILES_ACTIVE: cloud
+      MYSQL_URL: jdbc:mysql://mysql:3306/ride_db
+      MYSQL_USER: ride_app
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in the deployment environment}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      RIDE_API_KEY: ${RIDE_API_KEY:?Set RIDE_API_KEY in the deployment environment}
+    mem_limit: 768m
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    expose:
+      - "8083"
+    networks:
+      - backend
+    restart: unless-stopped
+
+  matching-service:
+    build:
+      context: ../../matching-service
+      dockerfile: Dockerfile
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      LOCATION_SERVICE_URL: http://location-service:8082
+      RIDE_SERVICE_URL: http://ride-service:8083
+      LOCATION_API_KEY: ${LOCATION_API_KEY:?Set LOCATION_API_KEY in the deployment environment}
+    mem_limit: 768m
+    depends_on:
+      kafka:
+        condition: service_healthy
+      location-service:
+        condition: service_started
+      ride-service:
+        condition: service_started
+    expose:
+      - "8084"
     networks:
       - backend
     restart: unless-stopped
@@ -43,12 +142,15 @@ services:
       - caddy-config:/config
     depends_on:
       - location-service
+      - ride-service
     networks:
       - backend
     restart: unless-stopped
 
 volumes:
   redis-data:
+  mysql-data:
+  kafka-data:
   caddy-data:
   caddy-config:
 

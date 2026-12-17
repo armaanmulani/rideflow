@@ -11,6 +11,11 @@
 		reverse_proxy location-service:8082
 	}
 
+	@ride_api path /api/v1/rides/*
+	handle @ride_api {
+		reverse_proxy ride-service:8083
+	}
+
 	handle {
 		respond "Not Found" 404
 	}
