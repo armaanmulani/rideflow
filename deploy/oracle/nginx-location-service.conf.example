@@ -1,0 +1,15 @@
+server {
+    listen 80;
+    server_name YOUR_PUBLIC_HOST;
+
+    location ^~ /.well-known/acme-challenge/ {
+        proxy_pass http://127.0.0.1:19080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location / {
+        return 308 https://$host$request_uri;
+    }
+}

@@ -33,11 +33,10 @@ services:
   caddy:
     image: caddy:2-alpine
     environment:
-      PUBLIC_HOST: ${PUBLIC_HOST:?Set PUBLIC_HOST to the VM's public-IP.nip.io hostname}
+      PUBLIC_HOST: ${PUBLIC_HOST:?Set PUBLIC_HOST to the VM's public-IP.sslip.io hostname}
     ports:
-      - "80:80"
+      - "127.0.0.1:19080:80"
       - "443:443"
-      - "443:443/udp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
