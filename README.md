@@ -259,6 +259,16 @@ The Oracle Cloud deployment runs all three Spring services with Redis, MySQL and
 
 **Live demo:** [`https://161.118.175.215.sslip.io`](https://161.118.175.215.sslip.io) (health endpoint: `/actuator/health`; location and ride API endpoints require their private API keys).
 
+#### What the cloud demo adds
+
+- **Full application flow in the cloud:** deploys `location-service`, `ride-service`, and `matching-service` together, so ride requests are matched and updated end-to-end rather than only testing location lookup.
+- **Cloud-managed service wiring:** Redis stores driver geospatial data, MySQL persists rides and driver reservations, and single-node Kafka in KRaft mode carries ride and matching events. Services communicate over a private Docker network.
+- **Container builds for all services:** each Spring Boot service has a multi-stage Java 21 Dockerfile; Compose builds and starts the complete stack.
+- **Public HTTPS API routing:** Caddy obtains and renews the TLS certificate; the VM's existing Nginx forwards ACME HTTP challenges to Caddy. The public hostname routes the location and ride APIs and exposes the health endpoint.
+- **Separate API-key protection:** location and ride APIs use different keys; matching forwards the location key internally when it looks up nearby drivers. The cloud security profile does not change local development behavior.
+- **Private data and infrastructure:** Redis, MySQL, Kafka, and the application ports are not published publicly. Redis, MySQL, and Kafka data use persistent volumes.
+- **Cloud deployment configuration:** `deploy/oracle/` contains the Compose stack, Caddy and Nginx routing configuration, and an environment-variable template. Real keys and database passwords belong only in the VM's ignored `.env` file.
+
 Use an Oracle Cloud VM with an Always Free eligible shape in a region with capacity. Oracle free-tier availability and eligibility depend on your account and region; avoid paid shapes, disks or networking resources. A small demo should have at least 1 OCPU and 6 GiB RAM if available. Configure the VM's network security list/NSG to allow SSH (`22/tcp`) only from your current IP and HTTP/HTTPS (`80/tcp`, `443/tcp`) publicly. Do not expose Redis (`6379`) or location-service (`8082`).
 
 Install Docker Engine and the Docker Compose plugin on the VM, and ensure the host Nginx service is running. Clone this repository, then from its root:
